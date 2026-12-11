@@ -40,6 +40,10 @@ corpus.
   - `collect-content.yml` — every two days, 03:17 UTC. Jobs, events, news, pulse via
     `scripts/run-content-collection.ts`: skips repo discovery and Tier 2, publishes only
     the content types that changed, DeepSeek capped at `DEEPSEEK_MAX_CALLS_PER_RUN`.
+  - `data-health.yml` — Mondays 05:23 UTC. Checks links and references in the curated
+    types (funders, grants, companies, portals, learning, authors, pulse) from
+    `content/*.json` — no database — and keeps one `data-health` issue open while there
+    are problems. It reports only; ending a programme or moving a company is a human call.
   - `ci.yml` — `tsc`, `check:purity` and the nine `check:*` suites on every push.
     `check-schema-sync` is deliberately absent there (needs `DATABASE_URL`); it runs in
     `deploy.yml`, which has the secret, so schema drift still blocks a deploy.

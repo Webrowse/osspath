@@ -1,0 +1,58 @@
+name: data-health
+
+# Weekly report on the curated content types (funders, grants, companies,
+# portals, learning, authors, pulse): broken links, links that moved to another
+# site, and broken references between records. scripts/check-data-health.mjs
+# reports; it never edits data - whether a programme has ended or a company has
+# moved is a human call.
+#
+# Output is ONE GitHub issue labelled `data-health`: opened when problems appear,
+# edited in place on later runs (no new notification), closed when clean.
+#
+# Cost: none on any service. It reads content/*.json from the checkout (no
+# database access, so no Neon compute or transfer), needs no npm install, and
+# Actions is free on a public repo. Runs in well under a minute.
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Check links and references
+        id: check
+        run: |
+          node scripts/check-data-health.mjs report.md | tee check.log
+          echo "problems=$(grep -oE 'problems=[0-9]+' check.log | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Open, update or close the report issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROBLEMS: ${{ steps.check.outputs.problems }}
+        run: |
+          label=data-health
+          gh label create "$label" --color FBCA04 --description "Automated weekly data health report" --force
+          num=$(gh issue list --label "$label" --state open --json number --jq '.[0].number // empty')
+          title="Data health: ${PROBLEMS} problem(s) in curated content"
+          if [ "${PROBLEMS:-0}" -gt 0 ]; then
+            if [ -n "$num" ]; then
+              gh issue edit "$num" --title "$title" --body-file report.md
+            else
+              gh issue create --title "$title" --label "$label" --body-file report.md
+            fi
+          elif [ -n "$num" ]; then
+            gh issue comment "$num" --body "All checks pass as of $(date -u +%F). Closing."
+            gh issue close "$num"
+          fi
