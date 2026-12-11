@@ -116,8 +116,9 @@ the crate actually clears the 25-dependent threshold.
 **Content updates are deploy-bound, and two of them are automatic.** A snapshot publish is
 a Git commit, and the site changes when `deploy.yml` finishes. The weekly `refresh-github`
 job publishes when GitHub reported new numbers, and `collect-content` publishes the
-jobs/events/news/pulse files when it collected or removed something. New *repositories*
-still arrive only through the admin Refresh. `backfill-batch` hardcodes `dirty: false` and
+jobs/events/news/pulse files when it collected or removed something. It never publishes
+repositories: one a content source yields (TWIR's crate of the week) is stored and carried
+out by the next `refresh-github` run, which owns Tier 2 and the full snapshot. `backfill-batch` hardcodes `dirty: false` and
 never publishes, so whatever enrichment it writes sits in Postgres until the next full
 publish carries it out — a scoped `collect-content` publish deliberately does not.
 

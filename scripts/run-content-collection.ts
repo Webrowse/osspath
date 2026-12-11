@@ -12,7 +12,10 @@
  *      It stays a manual admin action.
  *   2. Tier 2 (corpus intelligence) is skipped. It recomputes repo similarity
  *      and the knowledge graph, which jobs and events cannot change, and it
- *      reads the whole oss corpus out of Neon three times to do it.
+ *      reads the whole oss corpus out of Neon three times to do it. A content
+ *      source can still yield a repo (TWIR's crate of the week); it is stored in
+ *      Postgres and carried out by the weekly refresh-github run, which always
+ *      runs Tier 2 and a full snapshot. Repos have one owner; this job is not it.
  *   3. Tier 3 publishes a scoped snapshot of the content types this job owns
  *      (MANAGED_TYPES, ~100 KB), never oss, which is never re-read.
  *
@@ -57,9 +60,6 @@ async function main() {
   const { runPipeline } = await import("@/lib/pipeline/run")
   const { runPipelineOrchestrator } = await import("@/lib/pipeline/orchestrator")
   const { publishCurrentSnapshot, publishNote } = await import("@/lib/pipeline/publish")
-  const { runCorpusIntelligence } = await import("@/lib/pipeline/corpus")
-  const { runExports } = await import("@/lib/pipeline/exports")
-  type ContentType = import("@/lib/admin/types").ContentType
 
   const acq = await acquireRun()
   if (!acq.acquired) {
@@ -77,28 +77,21 @@ async function main() {
     }
     report.notes.push(`content collection: ${jobs.length} due source(s): ${jobs.map((j) => j.source.label).join(", ") || "none"}`)
 
-    const changedTypes = (): ContentType[] => {
-      const types = new Set<ContentType>()
-      for (const [t, n] of Object.entries(report.added)) if ((n as number) > 0) types.add(t as ContentType)
-      for (const [t, n] of Object.entries(report.removed)) if ((n as number) > 0) types.add(t as ContentType)
-      return [...types]
-    }
-
     let published = false
     const publishManaged = async (r: typeof report) => {
       published = true
-      if (changedTypes().includes("oss")) return runExports(r as never)
       const res = await publishCurrentSnapshot([...MANAGED_TYPES])
       ;(r as { publish?: unknown }).publish = res
       r.notes.push(`${publishNote(res)} [scoped: ${MANAGED_TYPES.join(", ")}]`)
     }
 
     const { dirty } = await runPipelineOrchestrator(report as never, (r) => runPipeline(runId, jobs, r), {
-      // Defensive: should repos ever change here, fall back to the full tiers so
-      // relationships, graph and search index stay consistent with the corpus.
+      // Never Tier 2 here, even if a repo was stored: see point 2 above.
       tier2: async (r) => {
-        if (changedTypes().includes("oss")) await runCorpusIntelligence(r)
-        else r.notes.push("corpus intelligence skipped: no repository changes")
+        const repos = (report.added as Record<string, number>).oss ?? 0
+        r.notes.push(repos > 0
+          ? `corpus intelligence skipped: ${repos} new repo(s) stored, published by the weekly refresh-github run`
+          : "corpus intelligence skipped: no repository changes")
       },
       tier3: (r) => publishManaged(r as never),
     })
