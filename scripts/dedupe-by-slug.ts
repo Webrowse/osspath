@@ -27,8 +27,9 @@ dotenv.config()
 
 import { PrismaClient } from "@prisma/client"
 import { PrismaPg } from "@prisma/adapter-pg"
+import { normalizeDatabaseUrl } from "../lib/db-url.mjs"
 
-const connectionString = process.env.DATABASE_URL!
+const connectionString = normalizeDatabaseUrl(process.env.DATABASE_URL)!
 const prisma = new PrismaClient({
   adapter: new PrismaPg({ connectionString, connectionTimeoutMillis: 10_000, max: 3 }),
 })

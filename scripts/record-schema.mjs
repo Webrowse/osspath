@@ -33,7 +33,8 @@ if (!gitCommit) {
 
 const { PrismaClient } = await import("@prisma/client")
 const { PrismaPg } = await import("@prisma/adapter-pg")
-const connectionString = process.env.DATABASE_URL
+const { normalizeDatabaseUrl } = await import("../lib/db-url.mjs")
+const connectionString = normalizeDatabaseUrl(process.env.DATABASE_URL)
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
 
 await prisma.schemaMetadata.upsert({

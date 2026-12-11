@@ -1,8 +1,9 @@
 import { PrismaClient } from "@prisma/client"
 import { PrismaPg } from "@prisma/adapter-pg"
+import { normalizeDatabaseUrl } from "./db-url.mjs"
 
 function createPrismaClient() {
-  const connectionString = process.env.DATABASE_URL!
+  const connectionString = normalizeDatabaseUrl(process.env.DATABASE_URL)!
   const adapter = new PrismaPg({
     connectionString,
     connectionTimeoutMillis: 6_000,  // fail fast when DB is unreachable
