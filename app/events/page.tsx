@@ -24,7 +24,10 @@ export const metadata: Metadata = {
 }
 
 export default function EventsArchivePage() {
-  const active = filterActive(EVENTS)
+  // Soonest first. Events without a startDate (hand-curated entries) keep their
+  // relative order after dated ones.
+  const active = filterActive(EVENTS).slice().sort((a, b) =>
+    (a.startDate ?? "9999").localeCompare(b.startDate ?? "9999"))
 
   return (
     <EditorialLayout>

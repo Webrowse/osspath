@@ -15,29 +15,31 @@ export async function readPublished(type: ContentType): Promise<Record<string, u
   return rows.map((r) => r.data as Record<string, unknown>)
 }
 
+/*
+ * Dedup reads project the one field they need out of the `data` jsonb in SQL.
+ * Selecting `data` itself would ship every row's full document out of Postgres
+ * just to read a URL - for `oss` that is ~30 MB per run, and Neon's free plan
+ * meters network transfer (5 GB/month). Projection keeps it under 1 MB.
+ */
+
 /** Set of normalised hrefs already published for a type (for dedup). */
 export async function publishedHrefSet(type: ContentType): Promise<Set<string>> {
-  const rows = await prisma.contentItem.findMany({
-    where: { type },
-    select: { href: true, data: true },
-  })
+  const rows = await prisma.$queryRaw<{ href: string | null; data_href: string | null }[]>`
+    SELECT href, data->>'href' AS data_href FROM content_items WHERE type = ${type}`
   const set = new Set<string>()
   for (const r of rows) {
     if (r.href) set.add(normalizeUrl(r.href))
-    const dataHref = String((r.data as Record<string, unknown>)?.href ?? "")
-    if (dataHref) set.add(normalizeUrl(dataHref))
+    if (r.data_href) set.add(normalizeUrl(r.data_href))
   }
   return set
 }
 
 /** Set of slugs already published for a type (for dedup). */
 export async function publishedSlugSet(type: ContentType): Promise<Set<string>> {
-  const rows = await prisma.contentItem.findMany({ where: { type }, select: { data: true } })
+  const rows = await prisma.$queryRaw<{ slug: string | null }[]>`
+    SELECT data->>'slug' AS slug FROM content_items WHERE type = ${type}`
   const set = new Set<string>()
-  for (const r of rows) {
-    const slug = String((r.data as Record<string, unknown>)?.slug ?? "")
-    if (slug) set.add(slug)
-  }
+  for (const r of rows) if (r.slug) set.add(r.slug)
   return set
 }
 
@@ -84,14 +86,24 @@ export async function publishBatch(type: ContentType, items: Record<string, unkn
 
 /** Remove published items of a type whose expiresAt is before today. */
 export async function removeExpired(type: ContentType, today: string): Promise<number> {
-  const rows = await prisma.contentItem.findMany({ where: { type }, select: { id: true, data: true } })
-  const expiredIds = rows
-    .filter((r) => {
-      const exp = String((r.data as Record<string, unknown>)?.expiresAt ?? "")
-      return exp !== "" && exp < today
-    })
-    .map((r) => r.id)
-  if (expiredIds.length === 0) return 0
-  await prisma.contentItem.deleteMany({ where: { id: { in: expiredIds } } })
-  return expiredIds.length
+  const removed = await prisma.$executeRaw`
+    DELETE FROM content_items
+    WHERE type = ${type}
+      AND COALESCE(data->>'expiresAt', '') <> ''
+      AND data->>'expiresAt' < ${today}`
+  return Number(removed)
+}
+
+/** Published (id, href) pairs for a type - the input to a liveness sweep. */
+export async function publishedLinks(type: ContentType): Promise<{ id: string; href: string }[]> {
+  const rows = await prisma.$queryRaw<{ id: string; href: string | null }[]>`
+    SELECT id, COALESCE(data->>'href', href) AS href FROM content_items WHERE type = ${type}`
+  return rows.filter((r): r is { id: string; href: string } => !!r.href)
+}
+
+/** Delete rows by id. Returns how many were removed. */
+export async function removeByIds(ids: string[]): Promise<number> {
+  if (ids.length === 0) return 0
+  const { count } = await prisma.contentItem.deleteMany({ where: { id: { in: ids } } })
+  return count
 }

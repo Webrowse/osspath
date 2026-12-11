@@ -143,12 +143,27 @@ async function exportCuration(): Promise<SnapshotFile> {
 }
 
 /**
- * Build the full snapshot in memory from current PostgreSQL state. Fail-closed:
- * all types are read before returning, so a read failure throws and the caller
- * writes/commits nothing. Never returns a partial snapshot.
+ * Build the snapshot in memory from current PostgreSQL state. Fail-closed: all
+ * requested types are read before returning, so a read failure throws and the
+ * caller writes/commits nothing.
+ *
+ * `only` scopes the export to the content types a run actually changed. The Git
+ * publisher builds on the existing tree, so files left out stay exactly as they
+ * are. This matters for cost: the oss type is ~25 MB of jsonb, and reading it
+ * out of Neon (metered network transfer) to republish an unchanged file on every
+ * jobs/events run would dominate the project's monthly transfer. Overrides and
+ * curation are only exported by a full (unscoped) publish.
  */
-export async function exportSnapshot(): Promise<SnapshotFile[]> {
+export async function exportSnapshot(only?: readonly ContentType[]): Promise<SnapshotFile[]> {
   const files: SnapshotFile[] = []
+  if (only) {
+    for (const type of SNAPSHOT_TYPES.filter((t) => only.includes(t))) {
+      const rows = await readPublished(type)
+      const items = type === "oss" ? publishableRepos(rows) : rows
+      files.push({ path: `content/${type}.json`, content: serialize(items) })
+    }
+    return files
+  }
   for (const type of SNAPSHOT_TYPES) {
     const rows = await readPublished(type)
     // Deleted-upstream repos and rename duplicates stay in Postgres, out of Git.

@@ -7,11 +7,22 @@ import { markSourceRun } from "@/lib/admin/sources"
 import { CONTENT_TYPES } from "@/lib/admin/content-schema"
 import { SOURCE_PROBES } from "./probes"
 import { loadBlocklist, isBlocked, blockUrl, normalizeUrl, type Blocklist } from "@/lib/admin/lists"
-import { publishedHrefSet, publishBatch, removeExpired } from "./store"
+import { publishedHrefSet, publishBatch, removeExpired, publishedLinks, removeByIds } from "./store"
 import { slugify, deriveJobSlug } from "./slug"
 import { runEnrichment, enrichInputForRepo, parseRepoRef } from "./enrich"
+import { extractWithDeepSeek, resetDeepSeekUsage, deepSeekUsageNote, getDeepSeekUsage } from "@/lib/admin/deepseek"
 
 const EXPIRING_TYPES: ContentType[] = ["jobs", "events"]
+
+// A posting with no stated expiry is assumed stale after this long. Most job
+// boards close or delist a role within 30-45 days, and the liveness sweep below
+// removes ones that disappear sooner.
+const JOB_TTL_DAYS = 45
+
+// Job sources whose scanner already ran DeepSeek on the item (free-text input).
+// Everything else that yields jobs is parsed deterministically from structured
+// data and gets a DeepSeek review in Phase 4 instead.
+const AI_EXTRACTED_JOB_SOURCES = new Set(["hn-hiring", "twir"])
 
 // Deterministic spam markers; matches here are rejected and blocklisted without
 // spending a DeepSeek call. The DeepSeek reviewer (later) handles subtler cases.
@@ -34,6 +45,71 @@ function toPublished(type: ContentType, c: Candidate, today: string, expiresAt: 
   }
   if (type === "companies" && !data.slug && data.name) data.slug = slugify(String(data.name))
   return data
+}
+
+/**
+ * Strict "is this page gone?" check for content that is already published.
+ * Only 404 and 410 count. A 403/429/5xx or a timeout usually means the site
+ * blocks bots or is briefly down, and unpublishing on that evidence would empty
+ * the page of perfectly good listings (LinkedIn, Indeed and Glassdoor all 403 a
+ * script). A HEAD 404 is confirmed with a GET, since some servers mishandle HEAD.
+ */
+export async function isDefinitelyGone(url: string): Promise<boolean> {
+  const headers = { "User-Agent": "osspath.com/pipeline 1.0" }
+  try {
+    const head = await fetch(url, { method: "HEAD", redirect: "follow", signal: AbortSignal.timeout(10_000), headers })
+    if (head.status !== 404 && head.status !== 410) return false
+    const get = await fetch(url, { method: "GET", redirect: "follow", signal: AbortSignal.timeout(10_000), headers })
+    return get.status === 404 || get.status === 410
+  } catch {
+    return false
+  }
+}
+
+/** Ids of published items whose page is definitively gone. Bounded concurrency. */
+async function findGonePublished(links: { id: string; href: string }[]): Promise<string[]> {
+  const gone: string[] = []
+  const BATCH = 8
+  for (let i = 0; i < links.length; i += BATCH) {
+    const batch = links.slice(i, i + BATCH)
+    const results = await Promise.all(batch.map(async (l) => ((await isDefinitelyGone(l.href)) ? l.id : null)))
+    for (const id of results) if (id) gone.push(id)
+  }
+  return gone
+}
+
+/**
+ * DeepSeek review of a job parsed from a structured board. The board supplies
+ * company, role and URL (authoritative); the model decides whether Rust is truly
+ * the role's primary language and fills the judgment fields (note, tags,
+ * topics, remote). Outcomes:
+ *   - "accept"  - merged record
+ *   - "reject"  - model says not a Rust role
+ *   - "defer"   - per-run budget spent; leave it for the next run
+ *   - "degrade" - model unavailable (no key, 402 out of balance, network);
+ *                 publish the deterministic record, as before this step existed
+ */
+async function reviewJob(c: Candidate): Promise<"accept" | "reject" | "defer" | "degrade"> {
+  if (!process.env.DEEPSEEK_API_KEY) return "degrade"
+  const x = c.extracted as Record<string, unknown>
+  const text = `Role: ${x.role ?? ""}\nCompany: ${x.company ?? ""}\nURL: ${x.href ?? ""}\n\n${c.rawText ?? ""}`
+  const result = await extractWithDeepSeek("jobs", text)
+  if (result.budgetExhausted) return "defer"
+  if (!result.ok || !result.data) return "degrade"
+  if ((result.data as { skip?: boolean }).skip === true) return "reject"
+  const ai = result.data
+  c.extracted = {
+    ...x,
+    ...(typeof ai.note === "string" && ai.note ? { note: ai.note } : {}),
+    ...(Array.isArray(ai.tags) ? { tags: ai.tags } : {}),
+    ...(Array.isArray(ai.topics) ? { topics: ai.topics } : {}),
+    ...(typeof ai.remoteConfirmed === "boolean" ? { remoteConfirmed: ai.remoteConfirmed } : {}),
+    ...(typeof ai.rustMentioned === "boolean" ? { rustMentioned: ai.rustMentioned } : {}),
+    // Structured fields from the board stay authoritative.
+    company: x.company, role: x.role, href: x.href,
+    aiReviewed: true,
+  }
+  return "accept"
 }
 
 /** HTTP liveness check. Returns the set of candidate hrefs that are dead. */
@@ -72,9 +148,10 @@ export async function runPipeline(
 ): Promise<{ dirty: boolean }> {
   const today = new Date().toISOString().slice(0, 10)
   const expiry = new Date()
-  expiry.setMonth(expiry.getMonth() + 3)
+  expiry.setUTCDate(expiry.getUTCDate() + JOB_TTL_DAYS)
   const expiresAt = expiry.toISOString().slice(0, 10)
   let dirty = false
+  resetDeepSeekUsage()
 
   // ── Phase 0: cleanup - remove expired jobs/events ──────────────────────────
   for (const type of EXPIRING_TYPES) {
@@ -86,6 +163,23 @@ export async function runPipeline(
     }
   }
   await heartbeat(runId)
+
+  // ── Phase 0.5: liveness - unpublish jobs/events whose page is gone ─────────
+  // Expiry dates are a guess; a 404 is evidence. Only definitive 404/410 count.
+  for (const type of EXPIRING_TYPES) {
+    try {
+      const gone = await findGonePublished(await publishedLinks(type))
+      const removed = await removeByIds(gone)
+      if (removed > 0) {
+        report.removed[type] = (report.removed[type] ?? 0) + removed
+        report.notes!.push(`liveness: removed ${removed} ${type} whose page returns 404/410`)
+        dirty = true
+      }
+    } catch (e) {
+      report.errors.push(`liveness ${type}: ${String(e)}`)
+    }
+    await heartbeat(runId)
+  }
 
   // ── Phase 1: scan - collect candidates, drop blocklisted ───────────────────
   const blocklist: Blocklist = await loadBlocklist()
@@ -100,6 +194,10 @@ export async function runPipeline(
   }
 
   const candidates: Candidate[] = []
+  // Watermarks are committed only after Phase 5 has stored what the source
+  // yielded (at-least-once). Marking at collect time lost a whole night of
+  // collected items when a run died before publishing.
+  const pendingMarks: { id: string; type: ContentType; fingerprint?: string }[] = []
   for (const { source, collect } of jobs) {
     try {
       // Cheap fingerprint fast-exit: skip the full scan if the source's
@@ -120,9 +218,9 @@ export async function runPipeline(
         candidates.push(it)
       }
       if (log.errors?.length) report.errors.push(...log.errors.map((e) => `${log.source}: ${e}`))
-      // Record the watermark: lastRun (interval gate) and the new fingerprint
-      // (fast-exit gate). A null fingerprint leaves the stored one untouched.
-      await markSourceRun(source.id, fingerprint ?? undefined)
+      // Record the watermark after publish: lastRun (interval gate) and the new
+      // fingerprint (fast-exit gate). A null fingerprint leaves the stored one untouched.
+      pendingMarks.push({ id: source.id, type: source.type as ContentType, fingerprint: fingerprint ?? undefined })
     } catch (e) {
       report.errors.push(`scan ${source.kind}: ${String(e)}`)
     }
@@ -147,6 +245,7 @@ export async function runPipeline(
 
   // ── Phase 4: review - deterministic quality gate + auto-blocklist spam ─────
   const accepted: Candidate[] = []
+  let aiAccepted = 0, aiRejected = 0, aiDeferred = 0, aiDegraded = 0
   for (const c of live) {
     const href = candidateHref(c)
     const text = `${c.rawText ?? ""} ${JSON.stringify(c.extracted)}`
@@ -155,9 +254,29 @@ export async function runPipeline(
       try { await blockUrl(href, "reviewer: spam heuristic") } catch { /* best effort */ }
       continue
     }
+    if (c.type === "jobs" && !AI_EXTRACTED_JOB_SOURCES.has(c.source)) {
+      const verdict = await reviewJob(c)
+      if (verdict === "reject") {
+        aiRejected++
+        report.skipped++
+        // Negative cache: a rejected posting is blocklisted so later runs never
+        // pay to review the same URL again.
+        try { await blockUrl(href, "reviewer: deepseek - Rust is not the role's primary language") } catch { /* best effort */ }
+        continue
+      }
+      if (verdict === "defer") { aiDeferred++; continue }
+      if (verdict === "degrade") aiDegraded++
+      else aiAccepted++
+    }
     accepted.push(c)
   }
   report.reviewed = accepted.length
+  if (aiAccepted + aiRejected + aiDeferred + aiDegraded > 0) {
+    report.notes!.push(
+      `job review: ${aiAccepted} accepted, ${aiRejected} rejected as non-Rust, ` +
+      `${aiDeferred} deferred (budget), ${aiDegraded} published unreviewed (model unavailable)`,
+    )
+  }
   await heartbeat(runId)
 
   // ── Phase 4.5: enrich - no repo reaches Postgres unenriched (fail closed) ──
@@ -201,15 +320,26 @@ export async function runPipeline(
     list.push(toPublished(c.type, c, today, expiresAt))
     byType.set(c.type, list)
   }
+  const failedTypes = new Set<ContentType>()
   for (const [type, items] of byType) {
     try {
       const n = await publishBatch(type, items)
       if (n > 0) { report.added[type] = (report.added[type] ?? 0) + n; report.published += n; dirty = true }
     } catch (e) {
+      failedTypes.add(type)
       report.errors.push(`publish ${type}: ${String(e)}`)
     }
   }
   await heartbeat(runId)
+
+  // ── Phase 6: commit source watermarks ──────────────────────────────────────
+  // A source whose items failed to store keeps its old watermark, so the next
+  // run scans it again (href dedup makes the retry idempotent).
+  for (const mark of pendingMarks) {
+    if (failedTypes.has(mark.type)) continue
+    try { await markSourceRun(mark.id, mark.fingerprint) } catch (e) { report.errors.push(`watermark: ${String(e)}`) }
+  }
+  if (getDeepSeekUsage().calls > 0 || getDeepSeekUsage().budgetHits > 0) report.notes!.push(deepSeekUsageNote())
 
   return { dirty }
 }

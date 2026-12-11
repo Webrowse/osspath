@@ -2,6 +2,7 @@ import { exportSnapshot } from "./snapshot"
 import { publishSnapshot } from "./github-publisher"
 import { recordPublish } from "@/lib/admin/publish-metadata"
 import type { PublishReport } from "@/lib/admin/pipeline-runs"
+import type { ContentType } from "@/lib/admin/types"
 
 /**
  * Export the current PostgreSQL snapshot and publish it to Git, recording
@@ -12,12 +13,15 @@ import type { PublishReport } from "@/lib/admin/pipeline-runs"
  * Never throws: a DB read or push failure is returned as { state: "failed" } so
  * the caller keeps the (correct) Postgres state and can surface it for retry.
  */
-export async function publishCurrentSnapshot(): Promise<PublishReport> {
+export async function publishCurrentSnapshot(only?: readonly ContentType[]): Promise<PublishReport> {
   try {
-    const files = await exportSnapshot()
+    const files = await exportSnapshot(only)
     const result = await publishSnapshot(files)
     if (result.state === "committed") {
-      await recordPublish({ commitSha: result.commitSha, contentSha256: result.contentSha256 })
+      // A scoped publish does not stamp PublishMetadata. lastPublishedAt drives
+      // the admin's "unpublished writes" banner, and a jobs-only publish must not
+      // hide oss writes (e.g. from the backfill) that are still waiting in Postgres.
+      if (!only) await recordPublish({ commitSha: result.commitSha, contentSha256: result.contentSha256 })
       return { state: "committed", commitSha: result.commitSha }
     }
     if (result.state === "skipped_no_changes") return { state: "skipped_no_changes" }

@@ -32,6 +32,8 @@ export type ExtractionResult = {
   ok: boolean
   data?: Record<string, unknown>
   error?: string
+  /** The per-run DeepSeek call budget is spent; the caller should defer, not degrade. */
+  budgetExhausted?: boolean
 }
 
 // Content type registration, labels, filenames, and form fields now live in

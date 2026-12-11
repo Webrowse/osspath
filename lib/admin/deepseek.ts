@@ -121,6 +121,63 @@ export function deriveTopicsFromRepo(r: RepoInput): string[] {
   return tags.slice(0, 5)
 }
 
+// ── Spend control ─────────────────────────────────────────────────────────────
+//
+// Every DeepSeek call in the codebase goes through extractWithDeepSeek, so this is
+// the single choke point for cost. Two independent guards:
+//   1. A per-run call budget (DEEPSEEK_MAX_CALLS_PER_RUN, default 40). A run that
+//      hits it stops calling and reports `budgetExhausted`; callers defer the
+//      remaining items to the next run rather than publishing them unreviewed.
+//   2. The account is prepaid. When the balance is gone DeepSeek answers 402 and
+//      the callers fall back to deterministic extraction - it cannot overdraw.
+// Usage is accumulated from the API's own `usage` block, so every run can report
+// what it actually spent instead of an estimate.
+
+const DEFAULT_MAX_CALLS = 40
+// Jobs are the product's core use of the model. Ancillary types (pulse, companies,
+// portals, ...) share a small slice so a noisy scanner cannot starve job review.
+const NON_JOB_MAX_CALLS = 10
+
+export type DeepSeekUsage = {
+  calls: number
+  promptTokens: number
+  completionTokens: number
+  cacheHitTokens: number
+  budgetHits: number
+}
+
+let usage: DeepSeekUsage = { calls: 0, promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, budgetHits: 0 }
+let nonJobCalls = 0
+
+function maxCallsPerRun(): number {
+  const raw = Number(process.env.DEEPSEEK_MAX_CALLS_PER_RUN)
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DEFAULT_MAX_CALLS
+}
+
+/** Start a fresh budget. Call once at the beginning of every pipeline run. */
+export function resetDeepSeekUsage(): void {
+  usage = { calls: 0, promptTokens: 0, completionTokens: 0, cacheHitTokens: 0, budgetHits: 0 }
+  nonJobCalls = 0
+}
+
+export function getDeepSeekUsage(): DeepSeekUsage {
+  return { ...usage }
+}
+
+/** True while this run may still spend a call on `type`. */
+export function deepSeekBudgetLeft(type: ContentType = "jobs"): boolean {
+  if (usage.calls >= maxCallsPerRun()) return false
+  return type === "jobs" || nonJobCalls < Math.min(NON_JOB_MAX_CALLS, maxCallsPerRun())
+}
+
+/** One-line, human-readable spend summary for run reports. */
+export function deepSeekUsageNote(): string {
+  const u = usage
+  const budget = u.budgetHits > 0 ? `, budget reached (${u.budgetHits} item(s) deferred)` : ""
+  return `DeepSeek: ${u.calls}/${maxCallsPerRun()} call(s), ${u.promptTokens} prompt tokens ` +
+    `(${u.cacheHitTokens} cached), ${u.completionTokens} completion tokens${budget}`
+}
+
 // ── Text extraction (jobs/oss/grants/pulse/events/companies) ──────────────────
 
 export async function extractWithDeepSeek(
@@ -141,6 +198,13 @@ export async function extractWithDeepSeek(
   if (!systemPrompt) {
     return { ok: false, error: `No extraction prompt for content type: ${type}` }
   }
+
+  if (!deepSeekBudgetLeft(type)) {
+    usage.budgetHits++
+    return { ok: false, budgetExhausted: true, error: `DeepSeek: per-run call budget reached for ${type}` }
+  }
+  usage.calls++
+  if (type !== "jobs") nonJobCalls++
 
   const requestBody = {
     model: MODEL,
@@ -199,6 +263,13 @@ export async function extractWithDeepSeek(
   } catch {
     const raw = await res.text().catch(() => "(could not read body)")
     return { ok: false, error: `DeepSeek response was not valid JSON. Raw: ${raw.slice(0, 200)}` }
+  }
+
+  const u = (json as any)?.usage
+  if (u) {
+    usage.promptTokens += Number(u.prompt_tokens) || 0
+    usage.completionTokens += Number(u.completion_tokens) || 0
+    usage.cacheHitTokens += Number(u.prompt_cache_hit_tokens) || 0
   }
 
   const content = (json as any)?.choices?.[0]?.message?.content

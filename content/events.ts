@@ -10,6 +10,9 @@ export type EcosystemEvent = {
   recurring?: boolean
   checkedAt: string
   expiresAt?: string
+  kind?: "Conference" | "Workshop" | "Meetup"
+  startDate?: string
+  endDate?: string
 }
 
 export const EVENTS = rawEvents as EcosystemEvent[]
