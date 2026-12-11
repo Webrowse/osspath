@@ -27,7 +27,11 @@ async function fetchJobUrls(): Promise<string[]> {
     const res = await fetch(SITEMAP_URL, { signal: AbortSignal.timeout(15_000), headers: UA, next: { revalidate: 0 } })
     if (!res.ok) return []
     const xml = await res.text()
-    const urls = [...xml.matchAll(/<loc>(https:\/\/rustler\.in\/jobs\/[^<]+)<\/loc>/g)].map((m) => m[1])
+    // The sitemap has listed job pages under api.rustler.in since late 2026, but
+    // the pages themselves are served from rustler.in; normalise to the real host
+    // so published links work and dedup keys stay stable.
+    const urls = [...xml.matchAll(/<loc>https:\/\/(?:api\.)?rustler\.in(\/jobs\/[^<]+)<\/loc>/g)]
+      .map((m) => `https://rustler.in${m[1]}`)
     return [...new Set(urls)]
   } catch {
     return []

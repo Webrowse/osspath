@@ -59,12 +59,18 @@ export async function collectHN(ctx: ScanContext): Promise<ScanResult> {
     log.found = hits.length
     log.stages!.fetched = hits.length
 
-    let rustFiltered = 0, scoreFiltered = 0, dupFiltered = 0, extractionFailed = 0
+    let rustFiltered = 0, scoreFiltered = 0, dupFiltered = 0, extractionFailed = 0, deferred = 0
 
     for (const hit of hits) {
       const text = decodeHTML(hit.comment_text ?? "")
 
-      if (classifyRustSignal(text) !== "strong") { rustFiltered++; continue }
+      // "Strong" (Rust named as the role's language) passes on keywords alone.
+      // "Weak" (Rust in a stack list: "Python, Go, Rust") is exactly the call the
+      // model is for - "is Rust primary for this role?" - so it goes to DeepSeek
+      // when available instead of being dropped. The thread is monthly and dedup
+      // caches every verdict, so this costs a few dozen calls per month at most.
+      const signal = classifyRustSignal(text)
+      if (signal === "none" || (signal === "weak" && !useAI)) { rustFiltered++; continue }
       const score = scoreJobText(text)
       if (!shouldQueue(score)) { scoreFiltered++; continue }
 
@@ -74,7 +80,10 @@ export async function collectHN(ctx: ScanContext): Promise<ScanResult> {
       let extracted: Record<string, unknown>
       if (useAI) {
         const result = await extractWithDeepSeek("jobs", text)
-        if (!result.ok || !result.data) {
+        if (result.budgetExhausted) {
+          deferred++; continue
+        } else if (!result.ok || !result.data) {
+          if (signal === "weak") { rustFiltered++; continue }
           extracted = extractMinimalJob(text)
         } else if ((result.data as { skip?: boolean }).skip === true) {
           dupFiltered++; continue
@@ -110,6 +119,7 @@ export async function collectHN(ctx: ScanContext): Promise<ScanResult> {
     log.stages!.scoreFiltered = scoreFiltered
     log.stages!.dupFiltered = dupFiltered
     log.stages!.extractionFailed = extractionFailed
+    log.stages!.deferredBudget = deferred
     log.stages!.queued = items.length
     log.skipped = rustFiltered + scoreFiltered + dupFiltered + extractionFailed
     if (items.length === 0 && hits.length > 0) {

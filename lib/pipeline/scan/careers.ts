@@ -17,8 +17,12 @@ import { readPublished } from "../store"
 async function tryGreenhouse(slug: string): Promise<any[]> {
   try {
     const res = await fetch(
-      `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(slug)}/jobs`,
-      { signal: AbortSignal.timeout(8_000), next: { revalidate: 0 } },
+      // content=true adds the description. Without it the board returns titles
+      // only, and titles almost never say "Rust" - the scanner found 0 jobs
+      // across 82 companies while Cloudflare alone had 69 descriptions naming it.
+      `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(slug)}/jobs?content=true`,
+      // Larger boards are ~10 MB with descriptions; allow for that.
+      { signal: AbortSignal.timeout(30_000), next: { revalidate: 0 } },
     )
     if (!res.ok) return []
     const data = await res.json() as { jobs?: any[] }
@@ -64,7 +68,10 @@ export async function collectCareers(ctx: ScanContext): Promise<ScanResult> {
 
     for (const job of allJobs) {
       const title = String(job.title ?? job.text ?? "")
-      const desc = stripHtml(String(job.content ?? job.description ?? job.descriptionPlain ?? ""))
+      // Greenhouse HTML-escapes its content (&lt;p&gt;), so the first pass decodes
+      // entities into tags and the second removes them. Clean text is also fewer
+      // tokens when the job reaches the DeepSeek review.
+      const desc = stripHtml(stripHtml(String(job.content ?? job.description ?? job.descriptionPlain ?? "")))
       const full = `${title} ${desc}`
       if (!/\brust\b/i.test(full)) continue
       const score = scoreJobText(full)
