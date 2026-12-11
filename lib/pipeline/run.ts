@@ -43,6 +43,8 @@ function toPublished(type: ContentType, c: Candidate, today: string, expiresAt: 
   // Derive them here rather than dropping malformed records downstream, so the
   // exported snapshot faithfully represents what is published.
   if (type === "jobs") {
+    // The job card and search index treat these as arrays; not every scanner sets them.
+    for (const k of ["tags", "topics"]) if (!Array.isArray(data[k])) data[k] = []
     if (!data.expiresAt) data.expiresAt = expiresAt
     if (!data.slug) data.slug = deriveJobSlug(data)
     if (!data.company_slug && data.company) data.company_slug = slugify(String(data.company))

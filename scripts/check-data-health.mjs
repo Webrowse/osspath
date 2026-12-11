@@ -83,6 +83,7 @@ for (const t of Object.keys(data)) {
   }
 }
 for (const j of data.jobs) if (!j.role || !j.company) integrity.push(`jobs/${j.slug}: missing role or company`)
+for (const j of data.jobs) for (const k of ["tags", "topics"]) if (!Array.isArray(j[k])) integrity.push(`jobs/${j.slug}: \`${k}\` is not a list`)
 for (const e of data.events) if (!e.expiresAt) integrity.push(`events/${e.title}: no expiry date (would never leave the site)`)
 
 // Informational: curated rows nobody has looked at in a long time.
