@@ -1,12 +1,14 @@
 /**
  * Which oss rows stay out of the published corpus.
  *
- * The GitHub refresh records two facts on a row and never deletes it:
+ * The GitHub refresh records three facts on a row and never deletes it:
  *   - githubMissing: "YYYY-MM-DD" - GitHub answered 404 (deleted, or made private).
  *     Cleared again the next time the repo resolves, so a repo that comes back
  *     reappears on its own.
  *   - githubRenamedTo: "owner/name" - GitHub resolved the stored path to a
  *     different repo name (rename or transfer).
+ *   - githubArchived: true - the owner archived the repo. It is read-only, so it
+ *     is no longer somewhere to contribute. Cleared if it is ever unarchived.
  *
  * Rows stay in Postgres either way: the scanners dedupe against stored hrefs, so
  * deleting a row would let discovery re-add it. Exclusion happens where the
@@ -41,7 +43,7 @@ export function excludedRepoIndices(rows: readonly Data[]): Set<number> {
   const live = new Set<string>() // own paths of rows that are not missing
 
   rows.forEach((data, i) => {
-    if (data.githubMissing) {
+    if (data.githubMissing || data.githubArchived === true) {
       excluded.add(i)
       return
     }

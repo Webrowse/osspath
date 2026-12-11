@@ -103,8 +103,17 @@ assert("shared target: same result reversed", (() => { const r = excludedRepoInd
 assert("renamed onto a missing row is kept", ex.has(7) && !ex.has(8))
 assert("publishableRepos keeps order", publishableRepos(corpus).map((r) => r.href).join() === [0, 2, 4, 6, 8].map((i) => corpus[i].href).join())
 
+// ── Archived ─────────────────────────────────────────────────────────────────
+const arch = applyGithubData(before, { full_name: "a/b", stargazers_count: 10, archived: true }, "2026-08-05")
+assert("archived recorded", arch.githubArchived === true)
+assert("newly archived -> dirty", hasRefreshChange(before, arch) === true)
+const unarch = applyGithubData(arch, { full_name: "a/b", stargazers_count: 10, archived: false }, "2026-08-12")
+assert("unarchived clears flag", !("githubArchived" in unarch))
+assert("archived repo excluded", excludedRepoIndices([gh("x/y", { githubArchived: true }), gh("x/z")]).has(0))
+assert("non-archived kept", !excludedRepoIndices([gh("x/y", { githubArchived: true }), gh("x/z")]).has(1))
+
 if (failed > 0) {
   console.error(`\n✗ ${failed} github-refresh assertion(s) failed`)
   process.exit(1)
 }
-console.log("✓ github-refresh: selection gate, href parsing, tier, merge, dirty detection, missing/rename flags and exclusion all correct")
+console.log("✓ github-refresh: selection gate, href parsing, tier, merge, dirty detection, missing/rename/archived flags and exclusion all correct")

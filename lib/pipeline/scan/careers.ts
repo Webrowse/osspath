@@ -87,13 +87,16 @@ export async function collectCareers(ctx: ScanContext): Promise<ScanResult> {
         confidence: 0.85, score: score.total,
         whyMatched: `${co.name} via ${ats}: ${score.reasons.join(" · ")}`,
         rawText: `${title}\n${desc}`.slice(0, 800),
+        // Same field names as every other job source: the job card renders
+        // `role`, and the slug is derived from company + role. Emitting `title`
+        // gave every posting from one company the slug "<company>", so all but
+        // the first collided and were dropped at publish.
         extracted: {
-          title,
+          role: title,
           company: co.name,
           href,
           location: String(job.location?.name ?? job.categories?.location ?? ""),
-          remote: /remote/i.test(full),
-          type: "Full-time",
+          remoteConfirmed: /remote/i.test(full),
         },
       })
       log.found++

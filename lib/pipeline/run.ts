@@ -14,6 +14,10 @@ import { extractWithDeepSeek, resetDeepSeekUsage, deepSeekUsageNote, getDeepSeek
 
 const EXPIRING_TYPES: ContentType[] = ["jobs", "events"]
 
+// Types whose published links are re-checked every run. News has no expiry, but
+// a story whose page is gone is worth nothing to a reader.
+const LIVENESS_TYPES: ContentType[] = ["jobs", "events", "news"]
+
 // A posting with no stated expiry is assumed stale after this long. Most job
 // boards close or delist a role within 30-45 days, and the liveness sweep below
 // removes ones that disappear sooner.
@@ -164,9 +168,9 @@ export async function runPipeline(
   }
   await heartbeat(runId)
 
-  // ── Phase 0.5: liveness - unpublish jobs/events whose page is gone ─────────
+  // ── Phase 0.5: liveness - unpublish jobs/events/news whose page is gone ────
   // Expiry dates are a guess; a 404 is evidence. Only definitive 404/410 count.
-  for (const type of EXPIRING_TYPES) {
+  for (const type of LIVENESS_TYPES) {
     try {
       const gone = await findGonePublished(await publishedLinks(type))
       const removed = await removeByIds(gone)
@@ -228,11 +232,14 @@ export async function runPipeline(
   await heartbeat(runId)
 
   // ── Phase 2: dedup against already-published content ───────────────────────
+  // Also de-duplicates within the batch: two sources (or two TWIR sections)
+  // naming the same URL in one run used to both pass and publish twice.
   const fresh = candidates.filter((c) => {
     const set = publishedByType.get(c.type)
     if (!set) return true
     const href = normalizeUrl(candidateHref(c))
     if (href && set.has(href)) { report.skipped++; return false }
+    if (href) set.add(href)
     return true
   })
   await heartbeat(runId)

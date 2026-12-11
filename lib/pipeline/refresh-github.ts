@@ -79,7 +79,7 @@ export function repoPathFromHref(href: string): string | null {
 const REFRESHED_FIELDS = [
   "stars", "forks", "openIssuesCount", "language", "license", "pushedAt", "activityTier",
   // Existence facts read by lib/pipeline/repo-exclusion.ts; a change here alters what publishes.
-  "githubMissing", "githubRenamedTo",
+  "githubMissing", "githubRenamedTo", "githubArchived",
 ] as const
 
 export type GithubRefreshResult = {
@@ -94,6 +94,7 @@ export type GithubRefreshResult = {
 
 type GhRepo = {
   full_name?: string
+  archived?: boolean
   stargazers_count?: number
   forks_count?: number
   open_issues_count?: number
@@ -131,10 +132,12 @@ export function applyGithubData(data: Data, gh: GhRepo, today: string): Data {
   const renamed = gh.full_name && path && gh.full_name.toLowerCase() !== path.toLowerCase()
     ? gh.full_name
     : undefined
-  const { githubMissing: _wasMissing, githubRenamedTo: _oldRename, ...rest } = data
+  const { githubMissing: _wasMissing, githubRenamedTo: _oldRename, githubArchived: _wasArchived, ...rest } = data
   return {
     ...rest,
     ...(renamed ? { githubRenamedTo: renamed } : {}),
+    // Archived repos are read-only: no issues, no PRs, nothing to contribute to.
+    ...(gh.archived === true ? { githubArchived: true } : {}),
     stars: gh.stargazers_count ?? data.stars ?? null,
     forks: gh.forks_count ?? data.forks ?? 0,
     openIssuesCount: gh.open_issues_count ?? data.openIssuesCount ?? 0,
