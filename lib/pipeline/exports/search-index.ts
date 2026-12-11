@@ -4,6 +4,7 @@ import { buildSearchIndex } from "@/lib/pipeline/search/index-builder"
 import type { SearchCorpus, SearchCorpusRepo } from "@/lib/pipeline/search/types"
 import { serialize } from "@/lib/pipeline/snapshot"
 import { publishSnapshot } from "@/lib/pipeline/github-publisher"
+import { publishableRepos } from "@/lib/pipeline/repo-exclusion"
 
 /**
  * Tier 3 exporter: the Search 2.0 index.
@@ -53,8 +54,7 @@ async function loadSearchCorpus(): Promise<SearchCorpus> {
   ])
 
   const repos: SearchCorpusRepo[] = []
-  for (const row of ossRows) {
-    const data = row.data as Record<string, unknown>
+  for (const data of publishableRepos(ossRows.map((r) => r.data as Record<string, unknown>))) {
     const owner = typeof data.owner === "string" ? data.owner : ""
     const name = typeof data.name === "string" ? data.name : ""
     if (!owner || !name) continue
