@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma"
 import type { CorpusProcessor } from "../corpus"
 import { buildGraph } from "./engine"
 import { serialize, snapshotSha256 } from "../snapshot"
+import { publishableRepos } from "../repo-exclusion"
 import type { CorpusSnapshot, CorpusRepo, CorpusCompany, CorpusCrateRef } from "./types"
 
 /**
@@ -38,8 +39,7 @@ async function loadCorpusSnapshot(): Promise<CorpusSnapshot> {
   ])
 
   const repos: CorpusRepo[] = []
-  for (const row of ossRows) {
-    const data = row.data as Record<string, unknown>
+  for (const data of publishableRepos(ossRows.map((r) => r.data as Record<string, unknown>))) {
     const owner = typeof data.owner === "string" ? data.owner : ""
     const name = typeof data.name === "string" ? data.name : ""
     if (!owner || !name) continue

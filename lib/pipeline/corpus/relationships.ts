@@ -3,6 +3,7 @@ import type { CorpusProcessor } from "./index"
 import { computeSimilarity, type SimilarEntry } from "./similarity"
 import { buildCompanionIndex, companionsForRepo, type Companion } from "./companions"
 import { bulkUpdateData } from "./bulk-write"
+import { excludedRepoIndices } from "../repo-exclusion"
 
 /**
  * Tier 2 processor: repository relationships and ecosystem knowledge.
@@ -51,7 +52,10 @@ export const relationshipsProcessor: CorpusProcessor = {
   name: "relationships",
 
   async run() {
-    const rows = await prisma.contentItem.findMany({ where: { type: "oss" } })
+    const all = await prisma.contentItem.findMany({ where: { type: "oss" } })
+    // Excluded repos are not published, so nothing may name them as similar.
+    const excluded = excludedRepoIndices(all.map((r) => r.data as Record<string, unknown>))
+    const rows = all.filter((_, i) => !excluded.has(i))
     const parsed = rows
       .map((r) => toRow(r.id, r.data as Record<string, unknown>))
       .filter((r): r is Row => r !== null)

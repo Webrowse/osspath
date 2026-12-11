@@ -1,6 +1,6 @@
 name: checks
 
-# The seven check:* suites, purity, and typecheck — everything that runs without
+# The eight check:* suites, purity, and typecheck — everything that runs without
 # a database. check:schema-sync is deliberately absent (needs DATABASE_URL).
 on:
   push:
@@ -28,3 +28,4 @@ jobs:
       - run: npm run check:search
       - run: npm run check:graph
       - run: npm run check:cargo
+      - run: npm run check:github-refresh

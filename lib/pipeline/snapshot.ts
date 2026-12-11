@@ -4,6 +4,7 @@ import { CONTENT_TYPES } from "@/lib/admin/content-schema"
 import { listOverrides } from "@/lib/admin/overrides"
 import type { EcoTag } from "@/lib/eco-tags"
 import { readPublished } from "./store"
+import { publishableRepos } from "./repo-exclusion"
 
 /**
  * Deterministic snapshot of published content, materialised from PostgreSQL.
@@ -149,7 +150,9 @@ async function exportCuration(): Promise<SnapshotFile> {
 export async function exportSnapshot(): Promise<SnapshotFile[]> {
   const files: SnapshotFile[] = []
   for (const type of SNAPSHOT_TYPES) {
-    const items = await readPublished(type)
+    const rows = await readPublished(type)
+    // Deleted-upstream repos and rename duplicates stay in Postgres, out of Git.
+    const items = type === "oss" ? publishableRepos(rows) : rows
     files.push({ path: `content/${type}.json`, content: serialize(items) })
   }
   files.push(await exportEcoOverrides())

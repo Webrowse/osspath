@@ -78,6 +78,8 @@ export function repoPathFromHref(href: string): string | null {
 /** The published fields this job owns. Only a change to one of these makes a run dirty. */
 const REFRESHED_FIELDS = [
   "stars", "forks", "openIssuesCount", "language", "license", "pushedAt", "activityTier",
+  // Existence facts read by lib/pipeline/repo-exclusion.ts; a change here alters what publishes.
+  "githubMissing", "githubRenamedTo",
 ] as const
 
 export type GithubRefreshResult = {
@@ -91,6 +93,7 @@ export type GithubRefreshResult = {
 }
 
 type GhRepo = {
+  full_name?: string
   stargazers_count?: number
   forks_count?: number
   open_issues_count?: number
@@ -122,8 +125,16 @@ async function fetchRepo(
 /** Merge fresh GitHub data over a row, preserving existing values when GitHub omits a field. */
 export function applyGithubData(data: Data, gh: GhRepo, today: string): Data {
   const pushedAt = gh.pushed_at ?? (typeof data.pushedAt === "string" ? data.pushedAt : null)
+  // fetch() follows GitHub's redirect for a renamed or transferred repo, so the
+  // response names the repo's current home. Record it when it differs from ours.
+  const path = repoPathFromHref(String(data.href ?? ""))
+  const renamed = gh.full_name && path && gh.full_name.toLowerCase() !== path.toLowerCase()
+    ? gh.full_name
+    : undefined
+  const { githubMissing: _wasMissing, githubRenamedTo: _oldRename, ...rest } = data
   return {
-    ...data,
+    ...rest,
+    ...(renamed ? { githubRenamedTo: renamed } : {}),
     stars: gh.stargazers_count ?? data.stars ?? null,
     forks: gh.forks_count ?? data.forks ?? 0,
     openIssuesCount: gh.open_issues_count ?? data.openIssuesCount ?? 0,
@@ -133,6 +144,14 @@ export function applyGithubData(data: Data, gh: GhRepo, today: string): Data {
     activityTier: computeActivityTier(pushedAt),
     githubCheckedAt: today,
   }
+}
+
+/**
+ * A 404 (deleted or made private). Keeps the first date it was seen so repeat
+ * misses do not churn the row; applyGithubData clears it if the repo returns.
+ */
+export function markGithubMissing(data: Data, today: string): Data {
+  return { ...data, githubCheckedAt: today, githubMissing: data.githubMissing || today }
 }
 
 /** True when any field this job owns actually differs. The watermark alone does not count. */
@@ -189,13 +208,13 @@ export async function githubRefreshBatch(
         result.processed++
 
         if (notFound || !repo) {
-          // Stamp the watermark so a deleted repo is not retried every run; the
-          // curation queues are where a missing repo gets judged, not here.
+          // Stamp the watermark so a deleted repo is not retried every run, and
+          // flag it so the export leaves it out (lib/pipeline/repo-exclusion.ts).
+          // Newly missing counts as a change: that is what publishes its removal.
           result.notFound++
-          await prisma.contentItem.update({
-            where: { id: row.id },
-            data: { data: { ...data, githubCheckedAt: today } as never },
-          })
+          const next = markGithubMissing(data, today)
+          if (hasRefreshChange(data, next)) result.changed++
+          await prisma.contentItem.update({ where: { id: row.id }, data: { data: next as never } })
         } else {
           const next = applyGithubData(data, repo, today)
           if (hasRefreshChange(data, next)) result.changed++

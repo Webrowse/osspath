@@ -4,8 +4,9 @@
  */
 import {
   needsGithubRefresh, repoPathFromHref, computeActivityTier, applyGithubData, hasRefreshChange,
-  GITHUB_REFRESH_MAX_AGE_DAYS as MAX_AGE,
+  markGithubMissing, GITHUB_REFRESH_MAX_AGE_DAYS as MAX_AGE,
 } from "@/lib/pipeline/refresh-github"
+import { excludedRepoIndices, publishableRepos } from "@/lib/pipeline/repo-exclusion"
 
 let failed = 0
 function assert(label: string, cond: boolean) { if (!cond) { console.error(`x ${label}`); failed++ } }
@@ -57,8 +58,53 @@ assert("identical fields -> not dirty", hasRefreshChange(before, sameData) === f
 assert("watermark differs but fields same -> not dirty", sameData.githubCheckedAt !== before.githubCheckedAt && hasRefreshChange(before, sameData) === false)
 assert("star change -> dirty", hasRefreshChange(before, merged) === true)
 
+// ── Missing upstream (404) ───────────────────────────────────────────────────
+const missing = markGithubMissing(before, "2026-08-05")
+assert("404 flags githubMissing", missing.githubMissing === "2026-08-05")
+assert("404 stamps watermark", missing.githubCheckedAt === "2026-08-05")
+assert("newly missing -> dirty", hasRefreshChange(before, missing) === true)
+const missingAgain = markGithubMissing(missing, "2026-08-12")
+assert("repeat 404 keeps first-seen date", missingAgain.githubMissing === "2026-08-05")
+assert("repeat 404 -> not dirty", hasRefreshChange(missing, missingAgain) === false)
+const back = applyGithubData(missing, { full_name: "a/b", stargazers_count: 10 }, "2026-08-19")
+assert("repo resolves again -> flag cleared", !("githubMissing" in back))
+assert("repo returning -> dirty", hasRefreshChange(missing, back) === true)
+
+// ── Renames ──────────────────────────────────────────────────────────────────
+const moved = applyGithubData(before, { full_name: "new-org/b2", stargazers_count: 10 }, "2026-08-05")
+assert("rename recorded", moved.githubRenamedTo === "new-org/b2")
+assert("new rename -> dirty", hasRefreshChange(before, moved) === true)
+const caseOnly = applyGithubData(before, { full_name: "A/B", stargazers_count: 10 }, "2026-08-05")
+assert("case-only difference is not a rename", !("githubRenamedTo" in caseOnly))
+const unmoved = applyGithubData(moved, { full_name: "a/b", stargazers_count: 10 }, "2026-08-05")
+assert("stale rename cleared", !("githubRenamedTo" in unmoved))
+
+// ── Exclusion from the published corpus ──────────────────────────────────────
+const gh = (p: string, extra: Record<string, unknown> = {}) => ({ href: `https://github.com/${p}`, ...extra })
+const corpus = [
+  gh("keep/plain"),                                          // 0 kept
+  gh("gone/repo", { githubMissing: "2026-08-05" }),          // 1 missing
+  gh("meta/buck2"),                                          // 2 canonical row
+  gh("facebook/buck2", { githubRenamedTo: "meta/buck2" }),   // 3 dup of 2
+  gh("old/x", { githubRenamedTo: "New/X" }),                 // 4 renamed, no dup -> kept
+  gh("fast/mea", { githubRenamedTo: "apache/asyncband" }),   // 5 dup of 6 (6 sorts first)
+  gh("fast/asyncband", { githubRenamedTo: "apache/asyncband" }), // 6 kept
+  gh("live/target", { githubMissing: "2026-08-05" }),        // 7 missing canonical
+  gh("old/target", { githubRenamedTo: "live/target" }),      // 8 kept: canonical is missing
+]
+const ex = excludedRepoIndices(corpus)
+assert("plain repo kept", !ex.has(0))
+assert("missing repo excluded", ex.has(1))
+assert("canonical row kept", !ex.has(2))
+assert("renamed duplicate of existing row excluded", ex.has(3))
+assert("renamed without duplicate kept", !ex.has(4))
+assert("shared target: one survivor, order-independent", ex.has(5) && !ex.has(6))
+assert("shared target: same result reversed", (() => { const r = excludedRepoIndices([...corpus].reverse()); return r.has(corpus.length - 1 - 5) && !r.has(corpus.length - 1 - 6) })())
+assert("renamed onto a missing row is kept", ex.has(7) && !ex.has(8))
+assert("publishableRepos keeps order", publishableRepos(corpus).map((r) => r.href).join() === [0, 2, 4, 6, 8].map((i) => corpus[i].href).join())
+
 if (failed > 0) {
   console.error(`\n✗ ${failed} github-refresh assertion(s) failed`)
   process.exit(1)
 }
-console.log("✓ github-refresh: selection gate, href parsing, tier, merge, and dirty detection all correct")
+console.log("✓ github-refresh: selection gate, href parsing, tier, merge, dirty detection, missing/rename flags and exclusion all correct")
