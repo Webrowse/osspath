@@ -27,14 +27,20 @@ corpus.
 - **The admin runs locally only** (`npm run dev` → `/admin`). It needs next-auth DB
   sessions and server actions, neither of which can be exported. See the pageExtensions
   trap below for how it is kept out of the production build.
-- Database is **Neon** (free tier, Postgres 18, ~53 MB). Only the local admin and the two
-  GitHub Actions crons connect. Neon scales to zero; cold starts are fine.
-- Three workflows in `.github/workflows/`:
+- Database is **Neon** (free tier, Postgres 18, ~53 MB). Only the local admin and the
+  GitHub Actions crons connect. Neon scales to zero; cold starts are fine. The free plan
+  meters **network transfer (5 GB/month)** as well as compute, and suspends at either
+  limit. Transfer is the one to watch: every query that selects `data` on `oss` ships
+  ~30 MB. Project fields in SQL (`data->>'href'`) instead.
+- Workflows in `.github/workflows/`:
   - `deploy.yml` — push to main → static export → Pages. The only thing that publishes.
   - `refresh-github.yml` — Sundays 06:00 UTC. Refreshes stars/forks/open issues, and
     **publishes a snapshot commit when something changed**, which fires `deploy.yml`.
   - `backfill-batch.yml` — Wednesdays 06:00 UTC. Enrichment only, never publishes.
-  - `ci.yml` — `tsc`, `check:purity` and the seven `check:*` suites on every push.
+  - `collect-content.yml` — every two days, 03:17 UTC. Jobs, events, news, pulse via
+    `scripts/run-content-collection.ts`: skips repo discovery and Tier 2, publishes only
+    the content types that changed, DeepSeek capped at `DEEPSEEK_MAX_CALLS_PER_RUN`.
+  - `ci.yml` — `tsc`, `check:purity` and the nine `check:*` suites on every push.
     `check-schema-sync` is deliberately absent there (needs `DATABASE_URL`); it runs in
     `deploy.yml`, which has the secret, so schema drift still blocks a deploy.
 - Redirects and security headers live in `public/_redirects` and `public/_headers`.
@@ -107,11 +113,13 @@ touches `prisma/schema.prisma`.
 Pages an unknown slug gets the exported `404.html`. Before "fixing" a 404, check whether
 the crate actually clears the 25-dependent threshold.
 
-**Content updates are deploy-bound, and exactly one of them is automatic.** A snapshot
-publish is a Git commit, and the site changes when `deploy.yml` finishes. The weekly
-`refresh-github` job publishes itself when GitHub reported new numbers — that is the whole
-automatic path. `backfill-batch` hardcodes `dirty: false` and never publishes, so whatever
-enrichment it writes sits in Postgres until the next publish carries it out.
+**Content updates are deploy-bound, and two of them are automatic.** A snapshot publish is
+a Git commit, and the site changes when `deploy.yml` finishes. The weekly `refresh-github`
+job publishes when GitHub reported new numbers, and `collect-content` publishes the
+jobs/events/news/pulse files when it collected or removed something. New *repositories*
+still arrive only through the admin Refresh. `backfill-batch` hardcodes `dirty: false` and
+never publishes, so whatever enrichment it writes sits in Postgres until the next full
+publish carries it out — a scoped `collect-content` publish deliberately does not.
 
 Because publishes land on `main` from outside your checkout, `git push` will be rejected
 whenever one happened while you were working. Rebase onto it (`git pull --rebase origin
