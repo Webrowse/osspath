@@ -1,39 +1,48 @@
 import type { Metadata } from "next"
-import { Geist, Geist_Mono, Newsreader, IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google"
+import localFont from "next/font/local"
 import "./globals.css"
 import { Toaster } from "@/components/ui/sonner"
 
-const geistSans = Geist({
+// Self-hosted (app/fonts/, Latin subset, SIL OFL 1.1) instead of next/font/google:
+// the Google loader fetches CSS at build time and intermittently got a response it
+// could not parse, failing the deploy. Local files make the build network-free.
+
+const geistSans = localFont({
+  src: "./fonts/geist-100-900.woff2",
   variable: "--font-geist-sans",
-  subsets: ["latin"],
+  weight: "100 900",
 })
 
-const geistMono = Geist_Mono({
+const geistMono = localFont({
+  src: "./fonts/geist-mono-100-900.woff2",
   variable: "--font-geist-mono",
-  subsets: ["latin"],
+  weight: "100 900",
 })
 
-const newsreader = Newsreader({
+const newsreader = localFont({
+  src: [
+    { path: "./fonts/newsreader-400-600.woff2", weight: "400 600", style: "normal" },
+    { path: "./fonts/newsreader-400-600-italic.woff2", weight: "400 600", style: "italic" },
+  ],
   variable: "--font-newsreader",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  style: ["normal", "italic"],
   display: "swap",
 })
 
-const ibmPlexMono = IBM_Plex_Mono({
+const ibmPlexMono = localFont({
+  src: [
+    { path: "./fonts/ibm-plex-mono-400.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/ibm-plex-mono-500.woff2", weight: "500", style: "normal" },
+  ],
   variable: "--font-ibm-plex-mono",
-  subsets: ["latin"],
-  weight: ["400", "500"],
   display: "swap",
 })
 
 // The body workhorse — previously referenced in CSS but never loaded, so all
 // body text silently fell back to system-ui.
-const ibmPlexSans = IBM_Plex_Sans({
+const ibmPlexSans = localFont({
+  src: "./fonts/ibm-plex-sans-400-600.woff2",
   variable: "--font-ibm-plex-sans",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+  weight: "400 600",
   display: "swap",
 })
 
