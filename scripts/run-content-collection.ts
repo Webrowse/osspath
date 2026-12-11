@@ -13,8 +13,8 @@
  *   2. Tier 2 (corpus intelligence) is skipped. It recomputes repo similarity
  *      and the knowledge graph, which jobs and events cannot change, and it
  *      reads the whole oss corpus out of Neon three times to do it.
- *   3. Tier 3 publishes only the content types this run changed (a scoped
- *      snapshot), so unchanged files - oss above all - are never re-read.
+ *   3. Tier 3 publishes a scoped snapshot of the content types this job owns
+ *      (MANAGED_TYPES, ~100 KB), never oss, which is never re-read.
  *
  * Net effect on the free tiers: about a megabyte of Neon transfer and a few
  * minutes of compute per run; DeepSeek capped at DEEPSEEK_MAX_CALLS_PER_RUN.
@@ -33,6 +33,16 @@ config()
 
 /** Source kinds that feed the repo corpus; left to the manual admin Refresh. */
 const REPO_DISCOVERY_KINDS = new Set(["github-oss", "rust-bytes"])
+
+/**
+ * Content types this job owns. Every run re-exports all of them (they are
+ * ~100 KB together) and lets the publisher's blob-hash gate skip what is
+ * unchanged. Exporting only what *this* run touched would leave a deletion made
+ * elsewhere - an expiry sweep in a run that crashed before publishing, an admin
+ * edit - stranded in Postgres; exporting the whole managed set makes the files
+ * converge on the database every run.
+ */
+const MANAGED_TYPES = ["jobs", "events", "news", "pulse", "companies", "portals"] as const
 
 function emptyReport() {
   return {
@@ -74,6 +84,15 @@ async function main() {
       return [...types]
     }
 
+    let published = false
+    const publishManaged = async (r: typeof report) => {
+      published = true
+      if (changedTypes().includes("oss")) return runExports(r as never)
+      const res = await publishCurrentSnapshot([...MANAGED_TYPES])
+      ;(r as { publish?: unknown }).publish = res
+      r.notes.push(`${publishNote(res)} [scoped: ${MANAGED_TYPES.join(", ")}]`)
+    }
+
     const { dirty } = await runPipelineOrchestrator(report as never, (r) => runPipeline(runId, jobs, r), {
       // Defensive: should repos ever change here, fall back to the full tiers so
       // relationships, graph and search index stay consistent with the corpus.
@@ -81,13 +100,11 @@ async function main() {
         if (changedTypes().includes("oss")) await runCorpusIntelligence(r)
         else r.notes.push("corpus intelligence skipped: no repository changes")
       },
-      tier3: async (r) => {
-        const types = changedTypes()
-        if (types.includes("oss")) return runExports(r)
-        r.publish = await publishCurrentSnapshot(types)
-        r.notes.push(`${publishNote(r.publish)} [scoped: ${types.join(", ")}]`)
-      },
+      tier3: (r) => publishManaged(r as never),
     })
+    // A clean run still reconciles: the export is tiny and an unchanged snapshot
+    // is a no-op at the publisher, so this only commits when Git has drifted.
+    if (!published) await publishManaged(report)
 
     await finishRun(runId, { status: "done", dirty, report: report as never })
     for (const n of report.notes) console.log(`  ${n}`)
