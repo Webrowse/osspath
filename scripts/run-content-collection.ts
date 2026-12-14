@@ -61,6 +61,8 @@ async function main() {
   const { runPipelineOrchestrator } = await import("@/lib/pipeline/orchestrator")
   const { publishCurrentSnapshot, publishNote } = await import("@/lib/pipeline/publish")
 
+  const { waitForDatabase } = await import("@/lib/db-ready")
+  await waitForDatabase()
   const acq = await acquireRun()
   if (!acq.acquired) {
     console.log(`Skipped: run ${acq.active.id} already active (status=${acq.active.status})`)

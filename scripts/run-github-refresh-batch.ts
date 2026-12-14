@@ -49,6 +49,8 @@ async function main() {
     console.warn("! GITHUB_TOKEN is not set - GitHub allows only 60 req/hour unauthenticated")
   }
 
+  const { waitForDatabase } = await import("@/lib/db-ready")
+  await waitForDatabase()
   const acq = await acquireRun()
   if (!acq.acquired) {
     console.log(`Skipped: run ${acq.active.id} already active (status=${acq.active.status})`)

@@ -6,7 +6,7 @@ function createPrismaClient() {
   const connectionString = normalizeDatabaseUrl(process.env.DATABASE_URL)!
   const adapter = new PrismaPg({
     connectionString,
-    connectionTimeoutMillis: 6_000,  // fail fast when DB is unreachable
+    connectionTimeoutMillis: 15_000, // covers a Neon cold start from a distant runner
     idleTimeoutMillis: 30_000,       // release idle connections after 30s
     max: 5,                          // only the local admin holds a pool
   })

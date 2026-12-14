@@ -32,6 +32,8 @@ async function main() {
   const { acquireRun, finishRun, heartbeat } = await import("@/lib/admin/pipeline-runs")
   const { runBackfillBatch } = await import("@/lib/pipeline/backfill")
 
+  const { waitForDatabase } = await import("@/lib/db-ready")
+  await waitForDatabase()
   const acq = await acquireRun()
   if (!acq.acquired) {
     console.log(`Skipped: run ${acq.active.id} already active (status=${acq.active.status})`)
