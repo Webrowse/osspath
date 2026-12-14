@@ -38,6 +38,15 @@ config()
 const REPO_DISCOVERY_KINDS = new Set(["github-oss", "rust-bytes"])
 
 /**
+ * Sources that refuse GitHub-hosted runners. Reddit answers requests from
+ * Actions IP ranges with an HTML block page instead of JSON, so in CI the source
+ * only ever logs two errors. It still runs from the local admin Refresh, and
+ * because it is filtered out here rather than failing, its watermark stays due
+ * for that run.
+ */
+const LOCAL_ONLY_KINDS = new Set(["reddit"])
+
+/**
  * Content types this job owns. Every run re-exports all of them (they are
  * ~100 KB together) and lets the publisher's blob-hash gate skip what is
  * unchanged. Exporting only what *this* run touched would leave a deletion made
@@ -73,7 +82,7 @@ async function main() {
   const report = emptyReport()
   try {
     const plan = await dueScanJobs()
-    const jobs = plan.jobs.filter((j) => !REPO_DISCOVERY_KINDS.has(j.source.kind))
+    const jobs = plan.jobs.filter((j) => !REPO_DISCOVERY_KINDS.has(j.source.kind) && !LOCAL_ONLY_KINDS.has(j.source.kind))
     for (const s of plan.unroutable) {
       report.notes.push(`Source "${s.label}" (kind: ${s.kind}) has no collector and was skipped.`)
     }
